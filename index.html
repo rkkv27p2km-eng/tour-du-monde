@@ -13,7 +13,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Douze ciels">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="manifest" href="manifest.webmanifest">
+<!-- Manifeste sans « start_url » : sur iPhone, l'icône garde l'adresse ouverte, donc le code d'un lien personnel.
+     Pour les autres navigateurs, js/app.js le remplace aussitôt par manifest.webmanifest, qui en a un. -->
+<link rel="manifest" href="manifest-apple.webmanifest">
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preload" href="fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>

@@ -2,8 +2,9 @@
 // Tout reste sur le téléphone : cette appli n'a pas de serveur et n'envoie rien.
 import { h, icone, estIso, isoDe, aujourdHui, pluriel } from './util.js';
 import * as donnees from './donnees.js';
-import { assainir, calculer, exemple, chargerVoyage, enregistrerVoyage, effacer, cles, vider, toutEffacer } from './donnees.js';
+import { assainir, calculer, exemple, chargerVoyage, enregistrerVoyage, lire, ecrire, effacer, cles, vider, toutEffacer } from './donnees.js';
 import * as coffre from './coffre.js';
+import { lireCode, ecrireCode, chercher } from './lien.js';
 import { affiche } from './ciel.js';
 import { vueVoyage } from './vues/voyage.js';
 import { vueEtape } from './vues/etape.js';
@@ -12,25 +13,56 @@ import { vueCarte } from './vues/carte.js';
 import { vueBudget } from './vues/budget.js';
 import { vuePhoto } from './vues/photo.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const main = document.getElementById('vue'), nav = document.getElementById('nav'), annonces = document.getElementById('annonces');
 const ONGLETS = [['voyage', '#/', 'Voyage'], ['carte', '#/carte', 'Carte'], ['budget', '#/budget', 'Budget'], ['photo', '#/photo', 'Photo'], ['sacoche', '#/sacoche', 'Sacoche']];
-const ctx = { voyage: null, calcul: null, redessiner, changer, aller, toast, feuille, confirmer, avecCoffre };
+const ctx = { voyage: null, calcul: null, redessiner, changer, aller, toast, feuille, confirmer, avecCoffre, invitation };
 let routePrecedente = null;
 
+// Ouverte depuis son icône, ou dans un navigateur ? Et sur un iPhone (Safari et tous les navigateurs d'iPhone, bâtis sur WebKit) ?
+const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pomme = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Chromium\/|Android/.test(navigator.userAgent);
+// Sur iPhone, l'icône de l'écran d'accueil retient l'adresse ouverte, donc le code du lien personnel : le manifeste lié
+// dans la page n'a pas de « start_url ». Ailleurs, on donne le manifeste complet, que Chrome demande pour installer.
+if (!pomme) { const m = document.querySelector('link[rel="manifest"]'); if (m) m.setAttribute('href', 'manifest.webmanifest'); }
+
+let pret = false;          // le rangement a été lu : on peut dessiner
+let attente = false;       // ouverture d'un voyage par son lien, en cours
+let codeVoyage = '';       // code du voyage ouvert par lien personnel, gardé sur ce téléphone
+let codeArrivee = '';      // code lu dans l'adresse à l'ouverture de la page
+let erreurArrivee = '';    // pourquoi l'ouverture par le lien a échoué
+let invite = null;         // proposition d'installation faite par le navigateur (Android, ordinateur)
+let inviteFermee = false;
+
 /* ---------- Navigation ---------- */
+// L'adresse après le « # » : l'écran demandé, puis au besoin « ?code=… », le code d'un lien personnel.
+// Certaines applis réécrivent « ? » et « = » en %3F et %3D en ouvrant un lien : on les relit.
+function adresse() {
+  const brut = location.hash.replace(/^#/, '').replace(/%3F/gi, '?').replace(/%3D/gi, '=');
+  const coupe = brut.indexOf('?');
+  return { chemin: (coupe < 0 ? brut : brut.slice(0, coupe)) || '/', code: coupe < 0 ? '' : lireCode(brut.slice(coupe)) };
+}
 function route() {
   let morceaux = [];
-  try { morceaux = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent); } catch { morceaux = []; }
+  try { morceaux = adresse().chemin.split('/').filter(Boolean).map(decodeURIComponent); } catch { morceaux = []; }
   return { nom: morceaux[0] || 'voyage', arg: morceaux[1] || '' };
 }
-function aller(lien) { if (location.hash === lien) redessiner(); else location.hash = lien; }
+function aller(lien) { if (`#${adresse().chemin}` === lien) redessiner(); else location.hash = lien; }
+
+// Sur iPhone, hors de l'appli installée, l'adresse garde le code du lien personnel :
+// c'est elle que l'icône retient au moment de l'ajout à l'écran d'accueil.
+function marquerAdresse() {
+  if (installee || !pomme || !codeVoyage) return;
+  const voulue = `#${adresse().chemin}?code=${ecrireCode(codeVoyage)}`;
+  if (location.hash !== voulue) history.replaceState(history.state, '', voulue);
+}
 
 function redessiner() {
+  if (!pret) return;
   const r = route(), cle = `${r.nom}/${r.arg}`;
   ctx.calcul = ctx.voyage ? calculer(ctx.voyage) : null;
   let vue, actif = 'voyage';
-  if (!ctx.voyage) vue = vueBienvenue();
+  if (!ctx.voyage) vue = attente ? vueAttente() : vueBienvenue();
   else if (r.nom === 'etape') vue = vueEtape(ctx, r.arg);
   else if (r.nom === 'carte') { vue = vueCarte(ctx); actif = 'carte'; }
   else if (r.nom === 'budget') { vue = vueBudget(ctx); actif = 'budget'; }
@@ -46,6 +78,14 @@ function redessiner() {
     : h('a', { class: 'nav-lien', href: lien, 'aria-label': libelle }, icone(nom)))));
   if (cle !== routePrecedente) { window.scrollTo(0, 0); if (routePrecedente !== null) main.focus({ preventScroll: true }); } else window.scrollTo(0, y);
   routePrecedente = cle;
+  marquerAdresse();
+}
+
+// Redessine sans interrompre une saisie en cours (police chargée, écran tourné, installation proposée).
+function redessinerSiLibre() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  redessiner();
 }
 
 // Modifie le voyage, l'enregistre sur le téléphone, puis redessine l'écran.
@@ -155,6 +195,31 @@ async function importer(fichier) {
   }
 }
 
+// Ouvre le voyage qu'un code de lien personnel déchiffre, et le range sur ce téléphone.
+// Si un voyage est déjà là, l'état de ses papiers (dates, notes, scans) est gardé pour les papiers qui existent encore.
+async function ouvrirParCode(code) {
+  const v = assainir(await chercher(code));
+  if (ctx.voyage) for (const p of v.papiers) { const suivi = ctx.voyage.suivi.papiers[p.id]; if (suivi) v.suivi.papiers[p.id] = suivi; }
+  await accorderScans(v);
+  ctx.voyage = v;
+  await enregistrerVoyage(v);
+  await ecrire('reglages', 'code', code);
+  await effacer('reglages', 'codeEcarte');
+  codeVoyage = code;
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+
+async function proposerRemplacement(code) {
+  const oui = await confirmer("Ce lien ouvre un autre voyage. Le mettre à la place de celui de ce téléphone ? L'état de tes papiers et tes scans sont gardés, tes autres modifications sont perdues.", 'Remplacer');
+  if (!oui) { await ecrire('reglages', 'codeEcarte', code); return; }
+  try { await ouvrirParCode(code); toast('Voyage remplacé.'); aller('#/'); } catch (e) { toast(e.message || "Ce voyage n'a pas pu être ouvert."); }
+}
+
+const lienPersonnel = () => `${location.origin}${location.pathname}#/?code=${ecrireCode(codeVoyage)}`;
+async function copierLien() {
+  try { await navigator.clipboard.writeText(lienPersonnel()); toast('Lien copié.'); } catch { toast('Copie impossible ici : note le code.'); }
+}
+
 function exporter() {
   const nom = `mon-voyage-${isoDe(aujourdHui())}.json`;
   const fichier = new File([JSON.stringify(ctx.voyage, null, 1)], nom, { type: 'application/json' });
@@ -169,22 +234,67 @@ function exporter() {
 /* ---------- Écran de bienvenue (aucun voyage sur ce téléphone) ---------- */
 const CIEL_MAISON = { bandes: [['#3A2A78', 40], ['#D4477A', 20], ['#F5A742', 13], ['#14463A', 27]], astre: { type: 'disque', couleur: '#FFE3A6', x: 0.74, y: 0.73, taille: 0.26, ancre: 'bas' } };
 
+const hautBienvenue = () => h('section', { class: 'hero hero-bienvenue' }, affiche(CIEL_MAISON), h('div', { class: 'hero-bas' }, h('h1', {}, 'Douze ciels')));
+
+function vueAttente() {
+  return h('div', { class: 'vue vue-bienvenue' }, hautBienvenue(),
+    h('div', { class: 'corps' }, h('p', { class: 'accroche', role: 'status' }, 'Ouverture de ton voyage…')));
+}
+
 function vueBienvenue() {
-  const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const choix = h('input', { class: 'cache', id: 'import', type: 'file', accept: '.json,application/json' });
   choix.addEventListener('change', () => importer(choix.files[0]));
-  return h('div', { class: 'vue vue-bienvenue' },
-    h('section', { class: 'hero hero-bienvenue' }, affiche(CIEL_MAISON), h('div', { class: 'hero-bas' }, h('h1', {}, 'Douze ciels'))),
+  const champ = h('input', { class: 'champ champ-code', id: 'code-voyage', type: 'text', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', maxlength: 200, placeholder: 'XXXX-XXXX-XXXX', value: codeArrivee ? ecrireCode(codeArrivee) : '' });
+  const erreur = h('p', { class: 'erreur', role: 'alert' }, erreurArrivee);
+  const bouton = h('button', { class: 'bouton', type: 'submit' }, 'Ouvrir mon voyage');
+  const formulaire = h('form', { class: 'formulaire', onsubmit: async (ev) => {
+    ev.preventDefault();
+    const code = lireCode(champ.value);
+    if (!code) { erreur.textContent = 'Un code de voyage compte douze caractères, en trois groupes de quatre.'; return; }
+    bouton.disabled = true;
+    bouton.textContent = 'Ouverture…';
+    erreur.textContent = '';
+    try { await ouvrirParCode(code); } catch (e) {
+      erreur.textContent = e.message || "Ce voyage n'a pas pu être ouvert.";
+      bouton.disabled = false;
+      bouton.textContent = 'Ouvrir mon voyage';
+      return;
+    }
+    erreurArrivee = '';
+    // Sur iPhone, on recharge la page à l'adresse du lien : l'icône ajoutée ensuite à l'écran d'accueil gardera le code.
+    if (pomme && !installee) { history.replaceState(null, '', `#/?code=${ecrireCode(code)}`); location.reload(); return; }
+    aller('#/');
+  } }, h('label', { for: 'code-voyage' }, 'Code de voyage'), champ, erreur, bouton);
+  return h('div', { class: 'vue vue-bienvenue' }, hautBienvenue(),
     h('div', { class: 'corps' },
       h('p', { class: 'accroche' }, 'Ton carnet de voyage, rangé sur ton téléphone. Rien ne part sur Internet.'),
-      installee ? null : h('div', { class: 'encart' }, h('strong', {}, "D'abord, installe l'appli"),
-        h('p', {}, iphone
-          ? "Dans Safari, touche le bouton Partager, puis « Sur l'écran d'accueil ». Ouvre ensuite l'appli depuis son icône : c'est là que ton voyage sera rangé."
-          : "Dans le menu du navigateur, choisis « Installer l'application » ou « Ajouter à l'écran d'accueil ». Ouvre ensuite l'appli depuis son icône : c'est là que ton voyage sera rangé.")),
-      choix, h('label', { class: 'bouton', for: 'import' }, icone('importer', 20, 2), 'Importer mon voyage'),
+      formulaire,
+      choix, h('label', { class: 'bouton bouton-clair', for: 'import' }, icone('importer', 20, 2), 'Importer un fichier de voyage'),
       h('button', { class: 'bouton bouton-clair', type: 'button', onclick: () => { ctx.voyage = exemple(); enregistrerVoyage(ctx.voyage); aller('#/'); } }, 'Essayer avec un exemple'),
+      invitation(),
       h('p', { class: 'pied gris' }, `Version ${VERSION}`)));
+}
+
+/* ---------- Invitation à installer (dans un navigateur seulement) ---------- */
+function invitation() {
+  if (installee || inviteFermee) return null;
+  const fermer = h('button', { class: 'rond rond-nu', type: 'button', 'aria-label': 'Masquer ce conseil', onclick: () => { inviteFermee = true; ecrire('reglages', 'inviteFermee', true); redessiner(); } }, icone('fermer', 20, 2));
+  const suite = "Elle s'ouvrira comme une appli, même sans réseau.";
+  const conseil = invite ? h('p', {}, suite)
+    : pomme ? h('p', {}, 'Touche ', icone('partage', 18, 2), " Partager, puis «\u00a0Sur l'écran d'accueil\u00a0». ", suite)
+      : h('p', {}, "Dans le menu du navigateur, choisis «\u00a0Installer l'application\u00a0» ou «\u00a0Ajouter à l'écran d'accueil\u00a0». ", suite);
+  return h('aside', { class: 'encart encart-installer', 'aria-label': 'Installation' },
+    h('div', { class: 'encart-tete' }, h('strong', {}, "Mets-la sur ton écran d'accueil"), fermer),
+    conseil,
+    invite ? h('button', { class: 'bouton', type: 'button', onclick: installer }, 'Installer') : null);
+}
+
+async function installer() {
+  if (!invite) return;
+  const proposition = invite;
+  invite = null;
+  try { proposition.prompt(); await proposition.userChoice; } catch { /* le navigateur a refusé d'afficher sa fenêtre */ }
+  redessiner();
 }
 
 /* ---------- Réglages ---------- */
@@ -219,6 +329,11 @@ function vueReglages() {
       h('p', { class: 'gris' }, "L'export contient ton voyage, tes notes et l'état de tes papiers. Les scans de la sacoche n'en font pas partie."),
       h('button', { class: 'bouton', type: 'button', onclick: exporter }, icone('exporter', 20, 2), 'Exporter mon voyage'),
       choix, h('label', { class: 'bouton bouton-clair', for: 'import' }, icone('importer', 20, 2), 'Importer un autre voyage')),
+    codeVoyage ? h('section', { class: 'bloc formulaire' },
+      h('h2', {}, 'Lien personnel'),
+      h('p', { class: 'gris' }, "Ce code rouvre ton voyage de départ sur un autre appareil. Garde-le pour toi : il donne accès à ton itinéraire et à ton budget."),
+      h('p', { class: 'code-voyage' }, ecrireCode(codeVoyage)),
+      h('button', { class: 'bouton bouton-clair', type: 'button', onclick: copierLien }, 'Copier mon lien')) : null,
     h('section', { class: 'bloc formulaire' },
       h('h2', {}, 'Sacoche'),
       h('p', { class: 'gris' }, coffre.existe() ? 'Un code protège tes scans.' : "Aucun code n'est encore défini."),
@@ -233,15 +348,20 @@ function vueReglages() {
       } }, 'Effacer les scans et le code')),
     h('section', { class: 'bloc formulaire' },
       h('h2', {}, 'Appli'),
-      h('p', { class: 'gris' }, `Version ${VERSION}. Cette appli n'a pas de serveur : ton voyage et tes scans restent sur ce téléphone.`),
+      h('p', { class: 'gris' }, `Version ${VERSION}. Cette appli n'envoie rien : tes modifications, tes notes et tes scans restent sur ce téléphone.`),
       durable,
       h('button', { class: 'bouton bouton-danger', type: 'button', onclick: async () => {
         if (!(await confirmer('Effacer de ce téléphone le voyage, les notes, les scans et le code ?', 'Tout effacer'))) return;
         await toutEffacer();
+        // Seule trace gardée : « ne pas rouvrir tout seul ». Sans elle, le lien personnel ramènerait le voyage à la prochaine ouverture.
+        await ecrire('reglages', 'codeEcarte', '*');
         coffre.verrouiller();
         await coffre.charger();
         ctx.voyage = null;
-        aller('#/');
+        codeVoyage = '';
+        inviteFermee = false;
+        history.replaceState(null, '', '#/');
+        redessiner();
       } }, 'Tout effacer sur ce téléphone')));
 }
 
@@ -262,19 +382,49 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+// Installation proposée par le navigateur (Android, ordinateur) : on garde la proposition pour notre bouton « Installer ».
+window.addEventListener('beforeinstallprompt', (ev) => { ev.preventDefault(); invite = ev; redessinerSiLibre(); });
+window.addEventListener('appinstalled', () => { invite = null; inviteFermee = true; ecrire('reglages', 'inviteFermee', true); redessinerSiLibre(); });
+
+// Ce que dit l'adresse à l'ouverture. L'appli installée s'ouvre toujours sur l'accueil ;
+// ailleurs que sur iPhone, le code du lien personnel ne reste pas dans l'adresse.
+const arrivee = adresse();
+codeArrivee = arrivee.code;
+if (installee) history.replaceState(null, '', '#/');
+else if (!pomme && arrivee.code) history.replaceState(null, '', `#${arrivee.chemin}`);
+
 (async () => {
   await coffre.charger().catch(() => {});
   ctx.voyage = await chargerVoyage();
-  window.addEventListener('hashchange', redessiner);
+  codeVoyage = lireCode(await lire('reglages', 'code'));
+  inviteFermee = (await lire('reglages', 'inviteFermee')) === true;
+  const ecarte = await lire('reglages', 'codeEcarte');
+  pret = true;
+  window.addEventListener('hashchange', () => {
+    // Un autre lien personnel arrive dans l'adresse pendant que l'appli est ouverte : on repart du début pour le traiter.
+    const a = adresse();
+    if (a.code && a.code !== codeVoyage && a.code !== codeArrivee) { location.reload(); return; }
+    redessiner();
+  });
+  // Arrivée par un lien personnel : sans voyage sur ce téléphone, on l'ouvre tout de suite ;
+  // s'il y en a déjà un autre, on demande avant de le remplacer.
+  const nouveau = !!codeArrivee && codeArrivee !== codeVoyage && ecarte !== '*' && ecarte !== codeArrivee;
+  if (nouveau && !ctx.voyage) {
+    attente = true;
+    redessiner();
+    try { await ouvrirParCode(codeArrivee); } catch (e) { erreurArrivee = e.message || "Ce voyage n'a pas pu être ouvert."; }
+    attente = false;
+  }
   redessiner();
+  if (nouveau && ctx.voyage && codeVoyage !== codeArrivee) proposerRemplacement(codeArrivee);
   // Les noms de pays sont mesurés pour tenir sur une ligne : on redessine quand la police est chargée,
   // et quand la largeur de l'écran change (rotation du téléphone).
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(redessiner);
-  let largeur = window.innerWidth, attente = 0;
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(redessinerSiLibre);
+  let largeur = window.innerWidth, minuteur = 0;
   window.addEventListener('resize', () => {
     if (window.innerWidth === largeur) return;
     largeur = window.innerWidth;
-    clearTimeout(attente);
-    attente = setTimeout(redessiner, 150);
+    clearTimeout(minuteur);
+    minuteur = setTimeout(redessinerSiLibre, 150);
   });
 })();

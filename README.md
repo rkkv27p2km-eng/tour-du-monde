@@ -12,11 +12,14 @@ Chaque étape a son ciel en aplats de couleur et le drapeau de son pays.
 
 ## Vie privée
 
-Ce dépôt ne contient **que le code**. Il ne contient ni voyage, ni note, ni document.
+Ce dépôt contient le code de l'appli. Il peut aussi contenir, dans `voyages/`, des voyages **chiffrés**. Il ne contient aucun voyage lisible, aucune note, aucun document.
 
-- L'appli n'a pas de serveur. Le voyage, les notes et les scans sont rangés dans la mémoire du téléphone (IndexedDB).
-- Le voyage arrive par un fichier `.json` importé depuis le téléphone. Ce fichier ne doit jamais être déposé ici (le `.gitignore` l'écarte).
-- Les scans de la sacoche sont chiffrés sur le téléphone (AES-GCM 256 bits, clé tirée du code par PBKDF2-SHA-256, 600 000 tours). Le code n'est écrit nulle part : s'il est oublié, les scans sont perdus.
+- L'appli n'envoie rien. Le voyage, les notes et les scans sont rangés dans la mémoire du téléphone (IndexedDB).
+- Un voyage arrive de deux façons : par un lien personnel (voir plus bas), ou par un fichier `.json` importé depuis le téléphone. Un fichier de voyage en clair ne doit jamais être déposé ici (le `.gitignore` l'écarte).
+- Un fichier de `voyages/` est illisible sans le code de son lien (AES-GCM 256 bits ; la clé et le nom du fichier sont tirés du code par PBKDF2-SHA-256, 600 000 tours). Le code compte douze signes tirés au hasard, soit 60 bits. Il n'est écrit nulle part dans ce dépôt.
+- Ce qui est déposé est le voyage de départ : étapes, dates, budget, rendez-vous, liste des papiers. L'état des papiers, les notes ajoutées et les scans ne quittent jamais le téléphone.
+- Qui a le lien a le voyage de départ. Pour retirer un voyage du site, supprimer son fichier de `voyages/` et publier ; l'historique git en garde une copie, toujours chiffrée.
+- Les scans de la sacoche sont chiffrés sur le téléphone (AES-GCM 256 bits, clé tirée du code de la sacoche par PBKDF2-SHA-256, 600 000 tours). Ce code, distinct du code de voyage, n'est écrit nulle part : s'il est oublié, les scans sont perdus.
 - La page interdit toute ressource et tout envoi hors de son propre site (`Content-Security-Policy` dans `index.html`). Aucune police, aucun script, aucune mesure d'audience ne vient d'ailleurs.
 - Ce que le chiffrement ne couvre pas : la liste des papiers, leurs dates et les notes sont en clair sur le téléphone. La protection de ces données est celle du téléphone lui-même.
 
@@ -34,13 +37,36 @@ git push origin main main:gh-pages
 
 Pages n'est gratuit que pour les dépôts publics : si le dépôt repasse en privé, le site s'arrête.
 
+## Le lien personnel
+
+Un lien personnel a cette forme : `https://<site>/#/?code=XXXX-XXXX-XXXX`.
+À son ouverture, l'appli lit le code, télécharge le fichier chiffré correspondant, le déchiffre sur le téléphone et y range le voyage.
+Le code est placé après le `#` : cette partie d'une adresse n'est jamais envoyée au serveur.
+
+- S'il y a déjà un autre voyage sur le téléphone, l'appli demande avant de le remplacer. L'état des papiers et les scans sont alors gardés.
+- Sans lien, l'écran de bienvenue propose de taper le code.
+- « Tout effacer » n'est pas défait par le lien : le voyage ne se rouvre qu'à la demande.
+
+Pour déposer ou mettre à jour un voyage (le fichier en clair reste hors du dépôt) :
+
+```
+node outils/deposer-voyage.mjs /chemin/hors/du/depot/mon-voyage.json                         # nouveau code, affiché une fois
+node outils/deposer-voyage.mjs /chemin/hors/du/depot/mon-voyage.json --code XXXX-XXXX-XXXX   # même lien, contenu remplacé
+git add voyages && git commit -m "Voyage déposé" && git push origin main main:gh-pages
+```
+
+Un téléphone qui a déjà ouvert le voyage garde sa version : il ne reprend pas le fichier déposé de lui-même.
+
 ## Installer sur le téléphone
 
-1. Ouvrir l'adresse du site dans Safari (iPhone) ou Chrome (Android).
-2. iPhone : bouton Partager, puis « Sur l'écran d'accueil ». Android : menu, puis « Installer l'application ».
-3. Ouvrir l'appli **depuis son icône**, puis importer le fichier du voyage. Sur iPhone, l'appli installée a sa propre mémoire : un voyage importé dans Safari n'y apparaît pas.
+1. Ouvrir le lien personnel dans Safari (iPhone) ou Chrome (Android). Le voyage s'affiche.
+2. Android : bouton « Installer » proposé sur l'accueil, ou menu du navigateur puis « Installer l'application ». iPhone : bouton Partager, puis « Sur l'écran d'accueil ».
+3. Ouvrir l'appli depuis son icône. Ensuite elle s'ouvre sans réseau.
 
-Ensuite l'appli s'ouvre sans réseau.
+Sur iPhone, l'appli installée a sa propre mémoire, séparée de celle de Safari. Deux précautions font suivre le voyage :
+dans Safari, l'adresse garde le code du lien à chaque écran, et le manifeste lié dans la page (`manifest-apple.webmanifest`) n'a pas de `start_url`,
+si bien que l'icône retient cette adresse. À sa première ouverture, l'appli installée y lit le code et rouvre le voyage.
+Si l'icône n'a pas retenu le code, l'appli le demande une fois. Ce comportement n'a pas été vérifié sur un iPhone réel.
 
 ## Mettre à jour l'appli
 
@@ -53,13 +79,17 @@ Pas d'outil de construction : du HTML, du CSS et des modules JavaScript servis t
 
 | Fichier | Rôle |
 | --- | --- |
-| `index.html`, `manifest.webmanifest`, `sw.js` | Page, installation, fonctionnement hors ligne |
+| `index.html`, `sw.js` | Page, fonctionnement hors ligne |
+| `manifest-apple.webmanifest`, `manifest.webmanifest` | Installation : le premier (sans `start_url`) est lié dans la page pour l'iPhone, `js/app.js` donne le second aux autres navigateurs |
 | `css/app.css` | Toute la mise en forme |
-| `js/app.js` | Démarrage, navigation, réglages, import et export |
+| `js/app.js` | Démarrage, navigation, bienvenue, réglages, lien personnel, import et export |
 | `js/donnees.js` | Rangement sur le téléphone, contrôle d'un voyage importé, calcul des dates et du budget |
 | `js/ciel.js` | Affiches de ciel, nouvelles lunes |
 | `js/drapeaux.js` | Drapeaux redessinés en pastille |
 | `js/coffre.js` | Chiffrement des scans |
+| `js/lien.js` | Lien personnel : code, chiffrement et lecture d'un voyage déposé |
+| `voyages/` | Voyages déposés, chiffrés (le dossier n'existe que s'il y en a) |
+| `outils/deposer-voyage.mjs` | Chiffre un voyage et le dépose dans `voyages/` |
 | `js/vues/*.js` | Un fichier par écran |
 | `js/monde.js` | Contour des terres, fabriqué par `outils/fabriquer-carte.mjs` |
 

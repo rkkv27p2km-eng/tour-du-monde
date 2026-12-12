@@ -1,5 +1,5 @@
-# Ce dépôt ne contient que le code de l'appli.
-# Le voyage, les notes et les scans restent sur le téléphone : ne jamais les déposer ici.
+# Ce dépôt contient le code de l'appli et, s'il y en a, des voyages chiffrés (voyages/*.bin).
+# Un voyage en clair, les notes et les scans ne doivent jamais être déposés ici.
 mon-voyage*.json
 voyage*.json
 prive/

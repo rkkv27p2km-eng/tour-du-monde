@@ -69,6 +69,7 @@ export function vueVoyage(ctx) {
   return h('div', { class: 'vue vue-voyage' },
     hero,
     h('div', { class: 'corps' },
+      ctx.invitation(),
       h('section', { class: 'bloc' },
         h('div', { class: 'entete' }, h('h2', {}, titreCiels(n)), h('span', { class: 'gris' }, `${pluriel(c.jours, 'jour', 'jours')}, jusqu'au ${dateCourte(c.fin)}`)),
         bande),
