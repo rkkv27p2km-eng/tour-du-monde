@@ -4,7 +4,7 @@ import { h, icone, estIso, isoDe, aujourdHui, pluriel } from './util.js';
 import * as donnees from './donnees.js';
 import { assainir, calculer, exemple, chargerVoyage, enregistrerVoyage, lire, ecrire, effacer, cles, vider, toutEffacer } from './donnees.js';
 import * as coffre from './coffre.js';
-import { lireCode, ecrireCode, chercher } from './lien.js';
+import { ecrireLien, lireLien, empreinteDe, ErreurLien } from './lien.js';
 import { affiche } from './ciel.js';
 import { vueVoyage } from './vues/voyage.js';
 import { vueEtape } from './vues/etape.js';
@@ -13,7 +13,7 @@ import { vueCarte } from './vues/carte.js';
 import { vueBudget } from './vues/budget.js';
 import { vuePhoto } from './vues/photo.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const main = document.getElementById('vue'), nav = document.getElementById('nav'), annonces = document.getElementById('annonces');
 const ONGLETS = [['voyage', '#/', 'Voyage'], ['carte', '#/carte', 'Carte'], ['budget', '#/budget', 'Budget'], ['photo', '#/photo', 'Photo'], ['sacoche', '#/sacoche', 'Sacoche']];
 const ctx = { voyage: null, calcul: null, redessiner, changer, aller, toast, feuille, confirmer, avecCoffre, invitation };
@@ -22,25 +22,28 @@ let routePrecedente = null;
 // Ouverte depuis son icône, ou dans un navigateur ? Et sur un iPhone (Safari et tous les navigateurs d'iPhone, bâtis sur WebKit) ?
 const installee = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pomme = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Chromium\/|Android/.test(navigator.userAgent);
-// Sur iPhone, l'icône de l'écran d'accueil retient l'adresse ouverte, donc le code du lien personnel : le manifeste lié
+// Sur iPhone, l'icône de l'écran d'accueil retient l'adresse ouverte, donc le lien personnel et son voyage : le manifeste lié
 // dans la page n'a pas de « start_url ». Ailleurs, on donne le manifeste complet, que Chrome demande pour installer.
 if (!pomme) { const m = document.querySelector('link[rel="manifest"]'); if (m) m.setAttribute('href', 'manifest.webmanifest'); }
 
 let pret = false;          // le rangement a été lu : on peut dessiner
-let attente = false;       // ouverture d'un voyage par son lien, en cours
-let codeVoyage = '';       // code du voyage ouvert par lien personnel, gardé sur ce téléphone
-let codeArrivee = '';      // code lu dans l'adresse à l'ouverture de la page
-let erreurArrivee = '';    // pourquoi l'ouverture par le lien a échoué
+let lien = null;           // { charge, empreinte } : le lien personnel de ce téléphone (dernier lien ouvert ou copié)
+let liensVus = [];         // empreintes des liens déjà traités ici ; '*' après « Tout effacer » : ne plus rien ouvrir tout seul
+let lienArrivee = null;    // lien lu dans l'adresse à l'ouverture de la page : { voyage, charge, empreinte }
+let erreurArrivee = '';    // pourquoi ce lien n'a pas pu être lu
+let lienCopiable = null;   // lien du voyage tel qu'il est maintenant, préparé d'avance pour le bouton « Copier mon lien »
 let invite = null;         // proposition d'installation faite par le navigateur (Android, ordinateur)
 let inviteFermee = false;
 
 /* ---------- Navigation ---------- */
-// L'adresse après le « # » : l'écran demandé, puis au besoin « ?code=… », le code d'un lien personnel.
+// L'adresse après le « # » : l'écran demandé, puis au besoin « ?voyage=… », le voyage d'un lien personnel.
+// Cette partie de l'adresse n'est jamais envoyée au serveur.
 // Certaines applis réécrivent « ? » et « = » en %3F et %3D en ouvrant un lien : on les relit.
 function adresse() {
   const brut = location.hash.replace(/^#/, '').replace(/%3F/gi, '?').replace(/%3D/gi, '=');
   const coupe = brut.indexOf('?');
-  return { chemin: (coupe < 0 ? brut : brut.slice(0, coupe)) || '/', code: coupe < 0 ? '' : lireCode(brut.slice(coupe)) };
+  const trouve = coupe < 0 ? null : /(?:^|&)voyage=([^&]*)/.exec(brut.slice(coupe + 1));
+  return { chemin: (coupe < 0 ? brut : brut.slice(0, coupe)) || '/', charge: trouve ? trouve[1] : '' };
 }
 function route() {
   let morceaux = [];
@@ -49,11 +52,11 @@ function route() {
 }
 function aller(lien) { if (`#${adresse().chemin}` === lien) redessiner(); else location.hash = lien; }
 
-// Sur iPhone, hors de l'appli installée, l'adresse garde le code du lien personnel :
+// Sur iPhone, hors de l'appli installée, l'adresse garde le lien personnel à chaque écran :
 // c'est elle que l'icône retient au moment de l'ajout à l'écran d'accueil.
 function marquerAdresse() {
-  if (installee || !pomme || !codeVoyage) return;
-  const voulue = `#${adresse().chemin}?code=${ecrireCode(codeVoyage)}`;
+  if (installee || !pomme || !lien) return;
+  const voulue = `#${adresse().chemin}?voyage=${lien.charge}`;
   if (location.hash !== voulue) history.replaceState(history.state, '', voulue);
 }
 
@@ -62,7 +65,7 @@ function redessiner() {
   const r = route(), cle = `${r.nom}/${r.arg}`;
   ctx.calcul = ctx.voyage ? calculer(ctx.voyage) : null;
   let vue, actif = 'voyage';
-  if (!ctx.voyage) vue = attente ? vueAttente() : vueBienvenue();
+  if (!ctx.voyage) vue = vueBienvenue();
   else if (r.nom === 'etape') vue = vueEtape(ctx, r.arg);
   else if (r.nom === 'carte') { vue = vueCarte(ctx); actif = 'carte'; }
   else if (r.nom === 'budget') { vue = vueBudget(ctx); actif = 'budget'; }
@@ -195,29 +198,102 @@ async function importer(fichier) {
   }
 }
 
-// Ouvre le voyage qu'un code de lien personnel déchiffre, et le range sur ce téléphone.
+/* ---------- Lien personnel : le voyage arrive dans l'adresse ---------- */
+const MESSAGE_REMPLACER = "Ce lien contient un autre voyage, ou une autre version du tien. Le mettre à la place de celui de ce téléphone ? L'état de tes papiers et tes scans sont gardés, tes autres modifications sont perdues.";
+// Message à montrer pour une erreur : celles du lien et du contrôle du voyage sont déjà écrites pour le voyageur.
+const messageDe = (e) => (e instanceof ErreurLien || (e instanceof Error && e.constructor === Error) ? e.message : "Ce lien n'a pas pu être lu.");
+
+// Retient qu'un lien a été traité sur ce téléphone. Un lien ouvert lève aussi le « ne plus rien ouvrir tout seul ».
+async function noter(empreinte, ouvert) {
+  liensVus = liensVus.filter((x) => x !== empreinte && !(ouvert && x === '*')).concat(empreinte).slice(-40);
+  await ecrire('reglages', 'liensVus', liensVus);
+}
+async function adopter(l) {
+  lien = { charge: l.charge, empreinte: l.empreinte };
+  await ecrire('reglages', 'lien', lien);
+}
+
+// Range sur ce téléphone le voyage d'un lien.
 // Si un voyage est déjà là, l'état de ses papiers (dates, notes, scans) est gardé pour les papiers qui existent encore.
-async function ouvrirParCode(code) {
-  const v = assainir(await chercher(code));
+async function ouvrirLien(l) {
+  const v = assainir(l.voyage);
   if (ctx.voyage) for (const p of v.papiers) { const suivi = ctx.voyage.suivi.papiers[p.id]; if (suivi) v.suivi.papiers[p.id] = suivi; }
   await accorderScans(v);
   ctx.voyage = v;
   await enregistrerVoyage(v);
-  await ecrire('reglages', 'code', code);
-  await effacer('reglages', 'codeEcarte');
-  codeVoyage = code;
+  await adopter(l);
+  await noter(l.empreinte, true);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 
-async function proposerRemplacement(code) {
-  const oui = await confirmer("Ce lien ouvre un autre voyage. Le mettre à la place de celui de ce téléphone ? L'état de tes papiers et tes scans sont gardés, tes autres modifications sont perdues.", 'Remplacer');
-  if (!oui) { await ecrire('reglages', 'codeEcarte', code); return; }
-  try { await ouvrirParCode(code); toast('Voyage remplacé.'); aller('#/'); } catch (e) { toast(e.message || "Ce voyage n'a pas pu être ouvert."); }
+// Que faire d'un lien : rien s'il a déjà été traité ici, l'ouvrir s'il n'y a pas de voyage, demander avant de remplacer.
+// « demande » : le voyageur vient de le coller ou de toucher « Ouvrir ». Rend vrai si le voyage du lien est celui du téléphone.
+async function recevoirLien(l, { demande = false } = {}) {
+  if (ctx.voyage && empreinteDe(ctx.voyage) === l.empreinte) {   // le même voyage : on retient le lien, sans rien changer
+    await adopter(l);
+    await noter(l.empreinte, false);
+    if (demande) toast('Ce lien contient déjà le voyage de ce téléphone.');
+    return true;
+  }
+  if (!demande && liensVus.includes(l.empreinte)) return false;   // déjà ouvert, ou déjà refusé
+  if (!ctx.voyage) {
+    if (!demande && liensVus.includes('*')) return false;         // après « Tout effacer », rien ne se rouvre tout seul
+    await ouvrirLien(l);
+    return true;
+  }
+  if (!(await confirmer(MESSAGE_REMPLACER, 'Remplacer'))) { await noter(l.empreinte, false); return false; }
+  await ouvrirLien(l);
+  toast('Voyage remplacé.');
+  return true;
 }
 
-const lienPersonnel = () => `${location.origin}${location.pathname}#/?code=${ecrireCode(codeVoyage)}`;
+// Après l'ouverture d'un lien dans un navigateur d'iPhone, on recharge la page à l'adresse du lien :
+// l'icône ajoutée ensuite à l'écran d'accueil la retiendra.
+function apresOuverture() {
+  erreurArrivee = '';
+  if (pomme && !installee && lien) { history.replaceState(null, '', `#/?voyage=${lien.charge}`); location.reload(); return; }
+  aller('#/');
+}
+
 async function copierLien() {
-  try { await navigator.clipboard.writeText(lienPersonnel()); toast('Lien copié.'); } catch { toast('Copie impossible ici : note le code.'); }
+  try {
+    const l = lienCopiable || await ecrireLien(ctx.voyage);
+    await navigator.clipboard.writeText(`${location.origin}${location.pathname}#/?voyage=${l.charge}`);
+    await adopter(l);
+    await noter(l.empreinte, false);
+    marquerAdresse();
+    toast("Lien copié. Il contient ton voyage tel qu'il est maintenant.");
+  } catch (e) { toast(e instanceof ErreurLien ? e.message : 'Copie impossible ici.'); }
+}
+
+// Champ où coller un lien personnel, avec son bouton. « apres » est appelé quand le voyage du lien est sur le téléphone.
+function formulaireLien(apres) {
+  const peutLire = !!(navigator.clipboard && navigator.clipboard.readText);
+  const champ = h('input', { class: 'champ', id: 'lien-voyage', type: 'text', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', placeholder: 'Colle ici ton lien' });
+  const erreur = h('p', { class: 'erreur', role: 'alert' });
+  const libelle = () => (champ.value.trim() || !peutLire ? 'Ouvrir mon voyage' : 'Coller mon lien');
+  const bouton = h('button', { class: 'bouton', type: 'submit' }, libelle());
+  champ.addEventListener('input', () => { bouton.textContent = libelle(); });
+  return h('form', { class: 'formulaire', onsubmit: async (ev) => {
+    ev.preventDefault();
+    erreur.textContent = '';
+    let texte = champ.value.trim();
+    if (!texte && peutLire) {
+      try { texte = (await navigator.clipboard.readText()).trim(); } catch { texte = ''; }
+      if (!texte) { erreur.textContent = "Rien à coller. Copie d'abord ton lien, ou colle-le dans le champ."; return; }
+    }
+    if (!texte) { erreur.textContent = "Colle d'abord ton lien dans le champ."; return; }
+    bouton.disabled = true;
+    try {
+      const pris = await recevoirLien(await lireLien(texte), { demande: true });
+      bouton.disabled = false;
+      if (pris) apres();
+    } catch (e) {
+      erreur.textContent = messageDe(e);
+      bouton.disabled = false;
+    }
+  } }, h('label', { for: 'lien-voyage' }, 'Lien personnel'), champ, erreur, bouton,
+  h('p', { class: 'aide' }, "Pour le copier : appui long sur le lien reçu, puis «\u00a0Copier le lien\u00a0»."));
 }
 
 function exporter() {
@@ -236,39 +312,18 @@ const CIEL_MAISON = { bandes: [['#3A2A78', 40], ['#D4477A', 20], ['#F5A742', 13]
 
 const hautBienvenue = () => h('section', { class: 'hero hero-bienvenue' }, affiche(CIEL_MAISON), h('div', { class: 'hero-bas' }, h('h1', {}, 'Douze ciels')));
 
-function vueAttente() {
-  return h('div', { class: 'vue vue-bienvenue' }, hautBienvenue(),
-    h('div', { class: 'corps' }, h('p', { class: 'accroche', role: 'status' }, 'Ouverture de ton voyage…')));
-}
-
 function vueBienvenue() {
   const choix = h('input', { class: 'cache', id: 'import', type: 'file', accept: '.json,application/json' });
   choix.addEventListener('change', () => importer(choix.files[0]));
-  const champ = h('input', { class: 'champ champ-code', id: 'code-voyage', type: 'text', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', maxlength: 200, placeholder: 'XXXX-XXXX-XXXX', value: codeArrivee ? ecrireCode(codeArrivee) : '' });
-  const erreur = h('p', { class: 'erreur', role: 'alert' }, erreurArrivee);
-  const bouton = h('button', { class: 'bouton', type: 'submit' }, 'Ouvrir mon voyage');
-  const formulaire = h('form', { class: 'formulaire', onsubmit: async (ev) => {
-    ev.preventDefault();
-    const code = lireCode(champ.value);
-    if (!code) { erreur.textContent = 'Un code de voyage compte douze caractères, en trois groupes de quatre.'; return; }
-    bouton.disabled = true;
-    bouton.textContent = 'Ouverture…';
-    erreur.textContent = '';
-    try { await ouvrirParCode(code); } catch (e) {
-      erreur.textContent = e.message || "Ce voyage n'a pas pu être ouvert.";
-      bouton.disabled = false;
-      bouton.textContent = 'Ouvrir mon voyage';
-      return;
-    }
-    erreurArrivee = '';
-    // Sur iPhone, on recharge la page à l'adresse du lien : l'icône ajoutée ensuite à l'écran d'accueil gardera le code.
-    if (pomme && !installee) { history.replaceState(null, '', `#/?code=${ecrireCode(code)}`); location.reload(); return; }
-    aller('#/');
-  } }, h('label', { for: 'code-voyage' }, 'Code de voyage'), champ, erreur, bouton);
+  // Un lien est arrivé dans l'adresse sans s'ouvrir tout seul (après « Tout effacer ») : un bouton suffit.
+  const rouvrir = lienArrivee ? h('button', { class: 'bouton', type: 'button', onclick: async () => {
+    try { if (await recevoirLien(lienArrivee, { demande: true })) apresOuverture(); } catch (e) { toast(messageDe(e)); }
+  } }, 'Ouvrir le voyage de mon lien') : null;
   return h('div', { class: 'vue vue-bienvenue' }, hautBienvenue(),
     h('div', { class: 'corps' },
       h('p', { class: 'accroche' }, 'Ton carnet de voyage, rangé sur ton téléphone. Rien ne part sur Internet.'),
-      formulaire,
+      erreurArrivee ? h('p', { class: 'erreur', role: 'alert' }, erreurArrivee) : null,
+      rouvrir || formulaireLien(apresOuverture),
       choix, h('label', { class: 'bouton bouton-clair', for: 'import' }, icone('importer', 20, 2), 'Importer un fichier de voyage'),
       h('button', { class: 'bouton bouton-clair', type: 'button', onclick: () => { ctx.voyage = exemple(); enregistrerVoyage(ctx.voyage); aller('#/'); } }, 'Essayer avec un exemple'),
       invitation(),
@@ -300,6 +355,8 @@ async function installer() {
 /* ---------- Réglages ---------- */
 function vueReglages() {
   const v = ctx.voyage;
+  lienCopiable = null;
+  ecrireLien(v).then((l) => { if (ctx.voyage === v) lienCopiable = l; }).catch(() => {});
   const titre = h('input', { class: 'champ', id: 'reglage-titre', type: 'text', maxlength: 80, value: v.titre, autocomplete: 'off' });
   titre.addEventListener('change', () => changer(() => { v.titre = titre.value.trim().slice(0, 80) || 'Mon voyage'; }));
   const depart = h('input', { class: 'champ', id: 'reglage-depart', type: 'date', value: v.depart });
@@ -329,11 +386,11 @@ function vueReglages() {
       h('p', { class: 'gris' }, "L'export contient ton voyage, tes notes et l'état de tes papiers. Les scans de la sacoche n'en font pas partie."),
       h('button', { class: 'bouton', type: 'button', onclick: exporter }, icone('exporter', 20, 2), 'Exporter mon voyage'),
       choix, h('label', { class: 'bouton bouton-clair', for: 'import' }, icone('importer', 20, 2), 'Importer un autre voyage')),
-    codeVoyage ? h('section', { class: 'bloc formulaire' },
+    h('section', { class: 'bloc formulaire' },
       h('h2', {}, 'Lien personnel'),
-      h('p', { class: 'gris' }, "Ce code rouvre ton voyage de départ sur un autre appareil. Garde-le pour toi : il donne accès à ton itinéraire et à ton budget."),
-      h('p', { class: 'code-voyage' }, ecrireCode(codeVoyage)),
-      h('button', { class: 'bouton bouton-clair', type: 'button', onclick: copierLien }, 'Copier mon lien')) : null,
+      h('p', { class: 'gris' }, "Ton voyage tient dans un lien, qui le rouvre sur un autre appareil ou dans l'appli installée. L'état de tes papiers et tes scans n'en font pas partie. Garde ce lien pour toi : il contient ton itinéraire et ton budget."),
+      h('button', { class: 'bouton bouton-clair', type: 'button', onclick: copierLien }, 'Copier mon lien'),
+      h('button', { class: 'bouton bouton-clair', type: 'button', onclick: () => { const f = feuille('Ouvrir un lien', formulaireLien(() => { f.fermer(); aller('#/'); })); } }, 'Ouvrir un autre lien')),
     h('section', { class: 'bloc formulaire' },
       h('h2', {}, 'Sacoche'),
       h('p', { class: 'gris' }, coffre.existe() ? 'Un code protège tes scans.' : "Aucun code n'est encore défini."),
@@ -353,12 +410,13 @@ function vueReglages() {
       h('button', { class: 'bouton bouton-danger', type: 'button', onclick: async () => {
         if (!(await confirmer('Effacer de ce téléphone le voyage, les notes, les scans et le code ?', 'Tout effacer'))) return;
         await toutEffacer();
-        // Seule trace gardée : « ne pas rouvrir tout seul ». Sans elle, le lien personnel ramènerait le voyage à la prochaine ouverture.
-        await ecrire('reglages', 'codeEcarte', '*');
+        // Seule trace gardée : « ne plus rien ouvrir tout seul ». Sans elle, le lien personnel ramènerait le voyage à la prochaine ouverture.
+        liensVus = ['*'];
+        await ecrire('reglages', 'liensVus', liensVus);
         coffre.verrouiller();
         await coffre.charger();
         ctx.voyage = null;
-        codeVoyage = '';
+        lien = null;
         inviteFermee = false;
         history.replaceState(null, '', '#/');
         redessiner();
@@ -387,36 +445,33 @@ window.addEventListener('beforeinstallprompt', (ev) => { ev.preventDefault(); in
 window.addEventListener('appinstalled', () => { invite = null; inviteFermee = true; ecrire('reglages', 'inviteFermee', true); redessinerSiLibre(); });
 
 // Ce que dit l'adresse à l'ouverture. L'appli installée s'ouvre toujours sur l'accueil ;
-// ailleurs que sur iPhone, le code du lien personnel ne reste pas dans l'adresse.
+// ailleurs que sur iPhone, le voyage du lien personnel ne reste pas dans l'adresse.
 const arrivee = adresse();
-codeArrivee = arrivee.code;
 if (installee) history.replaceState(null, '', '#/');
-else if (!pomme && arrivee.code) history.replaceState(null, '', `#${arrivee.chemin}`);
+else if (!pomme && arrivee.charge) history.replaceState(null, '', `#${arrivee.chemin}`);
 
 (async () => {
   await coffre.charger().catch(() => {});
   ctx.voyage = await chargerVoyage();
-  codeVoyage = lireCode(await lire('reglages', 'code'));
+  const garde = await lire('reglages', 'lien'), vus = await lire('reglages', 'liensVus');
+  lien = garde && typeof garde.charge === 'string' && typeof garde.empreinte === 'string' ? garde : null;
+  liensVus = Array.isArray(vus) ? vus.filter((x) => typeof x === 'string') : [];
   inviteFermee = (await lire('reglages', 'inviteFermee')) === true;
-  const ecarte = await lire('reglages', 'codeEcarte');
+  if (arrivee.charge) { try { lienArrivee = await lireLien(arrivee.charge); } catch (e) { erreurArrivee = messageDe(e); } }
   pret = true;
   window.addEventListener('hashchange', () => {
     // Un autre lien personnel arrive dans l'adresse pendant que l'appli est ouverte : on repart du début pour le traiter.
     const a = adresse();
-    if (a.code && a.code !== codeVoyage && a.code !== codeArrivee) { location.reload(); return; }
+    if (a.charge && a.charge !== arrivee.charge && !(lien && a.charge === lien.charge)) { location.reload(); return; }
     redessiner();
   });
-  // Arrivée par un lien personnel : sans voyage sur ce téléphone, on l'ouvre tout de suite ;
+  // Arrivée par un lien personnel : sans voyage sur ce téléphone, il s'ouvre tout de suite ;
   // s'il y en a déjà un autre, on demande avant de le remplacer.
-  const nouveau = !!codeArrivee && codeArrivee !== codeVoyage && ecarte !== '*' && ecarte !== codeArrivee;
-  if (nouveau && !ctx.voyage) {
-    attente = true;
-    redessiner();
-    try { await ouvrirParCode(codeArrivee); } catch (e) { erreurArrivee = e.message || "Ce voyage n'a pas pu être ouvert."; }
-    attente = false;
-  }
+  const vide = !ctx.voyage;
+  if (lienArrivee && vide) { try { await recevoirLien(lienArrivee); } catch (e) { erreurArrivee = messageDe(e); } }
   redessiner();
-  if (nouveau && ctx.voyage && codeVoyage !== codeArrivee) proposerRemplacement(codeArrivee);
+  if (lienArrivee && !vide) recevoirLien(lienArrivee).then((pris) => { if (pris) aller('#/'); }).catch((e) => toast(messageDe(e)));
+  else if (erreurArrivee && ctx.voyage) toast(erreurArrivee);
   // Les noms de pays sont mesurés pour tenir sur une ligne : on redessine quand la police est chargée,
   // et quand la largeur de l'écran change (rotation du téléphone).
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(redessinerSiLibre);

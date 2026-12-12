@@ -12,14 +12,13 @@ Chaque étape a son ciel en aplats de couleur et le drapeau de son pays.
 
 ## Vie privée
 
-Ce dépôt contient le code de l'appli. Il peut aussi contenir, dans `voyages/`, des voyages **chiffrés**. Il ne contient aucun voyage lisible, aucune note, aucun document.
+Ce dépôt ne contient **que le code**. Il ne contient ni voyage, ni lien personnel, ni note, ni document.
 
-- L'appli n'envoie rien. Le voyage, les notes et les scans sont rangés dans la mémoire du téléphone (IndexedDB).
-- Un voyage arrive de deux façons : par un lien personnel (voir plus bas), ou par un fichier `.json` importé depuis le téléphone. Un fichier de voyage en clair ne doit jamais être déposé ici (le `.gitignore` l'écarte).
-- Un fichier de `voyages/` est illisible sans le code de son lien (AES-GCM 256 bits ; la clé et le nom du fichier sont tirés du code par PBKDF2-SHA-256, 600 000 tours). Le code compte douze signes tirés au hasard, soit 60 bits. Il n'est écrit nulle part dans ce dépôt.
-- Ce qui est déposé est le voyage de départ : étapes, dates, budget, rendez-vous, liste des papiers. L'état des papiers, les notes ajoutées et les scans ne quittent jamais le téléphone.
-- Qui a le lien a le voyage de départ. Pour retirer un voyage du site, supprimer son fichier de `voyages/` et publier ; l'historique git en garde une copie, toujours chiffrée.
-- Les scans de la sacoche sont chiffrés sur le téléphone (AES-GCM 256 bits, clé tirée du code de la sacoche par PBKDF2-SHA-256, 600 000 tours). Ce code, distinct du code de voyage, n'est écrit nulle part : s'il est oublié, les scans sont perdus.
+- L'appli n'envoie rien, et le site ne garde rien : le voyage, les notes et les scans sont rangés dans la mémoire du téléphone (IndexedDB).
+- Un voyage arrive de deux façons : par un lien personnel qui le contient (voir plus bas), ou par un fichier `.json` importé depuis le téléphone. Ni l'un ni l'autre ne doit être déposé ici (le `.gitignore` écarte les noms habituels).
+- Le lien personnel porte le voyage après le `#` de l'adresse. Cette partie d'une adresse n'est jamais envoyée au serveur : le site ne voit pas le voyage.
+- Qui a le lien a le voyage qu'il contient (étapes, dates, budget, rendez-vous, liste des papiers). L'état des papiers, les notes sur les papiers et les scans n'y sont jamais.
+- Les scans de la sacoche sont chiffrés sur le téléphone (AES-GCM 256 bits, clé tirée du code de la sacoche par PBKDF2-SHA-256, 600 000 tours). Ce code n'est écrit nulle part : s'il est oublié, les scans sont perdus.
 - La page interdit toute ressource et tout envoi hors de son propre site (`Content-Security-Policy` dans `index.html`). Aucune police, aucun script, aucune mesure d'audience ne vient d'ailleurs.
 - Ce que le chiffrement ne couvre pas : la liste des papiers, leurs dates et les notes sont en clair sur le téléphone. La protection de ces données est celle du téléphone lui-même.
 
@@ -39,23 +38,19 @@ Pages n'est gratuit que pour les dépôts publics : si le dépôt repasse en pri
 
 ## Le lien personnel
 
-Un lien personnel a cette forme : `https://<site>/#/?code=XXXX-XXXX-XXXX`.
-À son ouverture, l'appli lit le code, télécharge le fichier chiffré correspondant, le déchiffre sur le téléphone et y range le voyage.
-Le code est placé après le `#` : cette partie d'une adresse n'est jamais envoyée au serveur.
+Un lien personnel a cette forme : `https://<site>/#/?voyage=v1….….…` (quelques milliers de signes).
+Il contient le voyage, compressé puis écrit en blocs de lettres et de chiffres. À son ouverture, l'appli le lit et range le voyage sur le téléphone, sans réseau ni serveur.
 
+- Chaque bloc porte un contrôle, et douze blocs de secours (code de Reed-Solomon) réparent un lien recopié avec des fautes : jusqu'à douze blocs faux ou perdus, où qu'ils soient. Au-delà, le lien est refusé : jamais de voyage faux.
 - S'il y a déjà un autre voyage sur le téléphone, l'appli demande avant de le remplacer. L'état des papiers et les scans sont alors gardés.
-- Sans lien, l'écran de bienvenue propose de taper le code.
-- « Tout effacer » n'est pas défait par le lien : le voyage ne se rouvre qu'à la demande.
+- Un lien déjà ouvert ou déjà refusé sur un téléphone n'y repose plus la question. « Tout effacer » n'est pas défait par le lien : le voyage ne se rouvre qu'à la demande.
+- Sans lien dans l'adresse, l'écran de bienvenue propose de le coller. Dans les réglages : « Copier mon lien » (le voyage tel qu'il est à cet instant) et « Ouvrir un autre lien ».
 
-Pour déposer ou mettre à jour un voyage (le fichier en clair reste hors du dépôt) :
+Pour fabriquer le lien d'un voyage (le fichier reste hors du dépôt, le lien s'écrit sur la sortie standard et nulle part ailleurs) :
 
 ```
-node outils/deposer-voyage.mjs /chemin/hors/du/depot/mon-voyage.json                         # nouveau code, affiché une fois
-node outils/deposer-voyage.mjs /chemin/hors/du/depot/mon-voyage.json --code XXXX-XXXX-XXXX   # même lien, contenu remplacé
-git add voyages && git commit -m "Voyage déposé" && git push origin main main:gh-pages
+node outils/faire-lien.mjs /chemin/hors/du/depot/mon-voyage.json --site https://<site>/
 ```
-
-Un téléphone qui a déjà ouvert le voyage garde sa version : il ne reprend pas le fichier déposé de lui-même.
 
 ## Installer sur le téléphone
 
@@ -64,9 +59,9 @@ Un téléphone qui a déjà ouvert le voyage garde sa version : il ne reprend pa
 3. Ouvrir l'appli depuis son icône. Ensuite elle s'ouvre sans réseau.
 
 Sur iPhone, l'appli installée a sa propre mémoire, séparée de celle de Safari. Deux précautions font suivre le voyage :
-dans Safari, l'adresse garde le code du lien à chaque écran, et le manifeste lié dans la page (`manifest-apple.webmanifest`) n'a pas de `start_url`,
-si bien que l'icône retient cette adresse. À sa première ouverture, l'appli installée y lit le code et rouvre le voyage.
-Si l'icône n'a pas retenu le code, l'appli le demande une fois. Ce comportement n'a pas été vérifié sur un iPhone réel.
+dans Safari, l'adresse garde le lien personnel à chaque écran, et le manifeste lié dans la page (`manifest-apple.webmanifest`) n'a pas de `start_url`,
+si bien que l'icône retient cette adresse. À sa première ouverture, l'appli installée y lit le voyage.
+Si l'icône n'a pas retenu le lien, l'appli s'ouvre sur l'écran de bienvenue : il suffit d'y coller le lien. Ce comportement n'a pas été vérifié sur un iPhone réel.
 
 ## Mettre à jour l'appli
 
@@ -82,14 +77,13 @@ Pas d'outil de construction : du HTML, du CSS et des modules JavaScript servis t
 | `index.html`, `sw.js` | Page, fonctionnement hors ligne |
 | `manifest-apple.webmanifest`, `manifest.webmanifest` | Installation : le premier (sans `start_url`) est lié dans la page pour l'iPhone, `js/app.js` donne le second aux autres navigateurs |
 | `css/app.css` | Toute la mise en forme |
-| `js/app.js` | Démarrage, navigation, bienvenue, réglages, lien personnel, import et export |
+| `js/app.js` | Démarrage, navigation, bienvenue, réglages, arrivée par lien personnel, import et export |
 | `js/donnees.js` | Rangement sur le téléphone, contrôle d'un voyage importé, calcul des dates et du budget |
 | `js/ciel.js` | Affiches de ciel, nouvelles lunes |
 | `js/drapeaux.js` | Drapeaux redessinés en pastille |
 | `js/coffre.js` | Chiffrement des scans |
-| `js/lien.js` | Lien personnel : code, chiffrement et lecture d'un voyage déposé |
-| `voyages/` | Voyages déposés, chiffrés (le dossier n'existe que s'il y en a) |
-| `outils/deposer-voyage.mjs` | Chiffre un voyage et le dépose dans `voyages/` |
+| `js/lien.js` | Lien personnel : écrit un voyage dans un lien et le relit, avec réparation des fautes |
+| `outils/faire-lien.mjs` | Fabrique le lien d'un voyage gardé hors du dépôt |
 | `js/vues/*.js` | Un fichier par écran |
 | `js/monde.js` | Contour des terres, fabriqué par `outils/fabriquer-carte.mjs` |
 

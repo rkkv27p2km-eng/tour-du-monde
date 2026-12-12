@@ -136,6 +136,8 @@ textarea.champ { resize: vertical; line-height: 1.4; }
 .formulaire { display: flex; flex-direction: column; gap: 10px; }
 .formulaire label, .etiquette { font-size: 14px; color: var(--gris); }
 .erreur { color: var(--alerte); font-size: 15px; }
+.erreur:empty { display: none; }
+.aide { color: var(--gris); font-size: 14px; line-height: 1.4; }
 .coche { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 46px; cursor: pointer; }
 .coche input, .bascule input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .coche-case { flex: none; width: 26px; height: 26px; box-sizing: border-box; border: 1.5px solid #8A8E99; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: transparent; }
@@ -194,9 +196,6 @@ textarea.champ { resize: vertical; line-height: 1.4; }
 .encart-tete { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .encart-tete .rond { margin: -10px -10px -10px 0; }
 .encart-installer .bouton { margin-top: 8px; }
-.champ-code { min-height: 56px; text-align: center; font-size: 22px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
-.champ-code::placeholder { color: #A4A7B0; font-weight: 400; }
-.code-voyage { font-size: 24px; font-weight: 500; letter-spacing: 0.06em; user-select: all; -webkit-user-select: all; }
 
 /* Barre de navigation, feuilles, messages */
 #nav { position: fixed; z-index: 20; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(calc(100vw - 32px), 448px); height: 64px; padding: 0 8px; box-sizing: border-box; border-radius: 32px; background: var(--encre); display: flex; align-items: center; justify-content: space-between; }
