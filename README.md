@@ -20,13 +20,19 @@ Ce dépôt ne contient **que le code**. Il ne contient ni voyage, ni note, ni do
 - La page interdit toute ressource et tout envoi hors de son propre site (`Content-Security-Policy` dans `index.html`). Aucune police, aucun script, aucune mesure d'audience ne vient d'ailleurs.
 - Ce que le chiffrement ne couvre pas : la liste des papiers, leurs dates et les notes sont en clair sur le téléphone. La protection de ces données est celle du téléphone lui-même.
 
-## Mettre l'appli en ligne (une fois)
+## Mise en ligne
 
-L'appli est un site statique : GitHub Pages suffit.
+L'appli est un site statique, publié par GitHub Pages depuis la branche `gh-pages`.
+GitHub a activé Pages de lui-même au premier envoi de cette branche : aucun réglage n'est à faire.
+L'adresse du site figure dans la rubrique « Deployments » du dépôt.
 
-1. Dans le dépôt : **Settings**, puis **General**, tout en bas **Change repository visibility**, choisir **Public** (Pages n'est gratuit que pour les dépôts publics).
-2. **Settings**, puis **Pages** : source **Deploy from a branch**, branche **main**, dossier **/ (root)**, puis **Save**.
-3. Après une minute ou deux, l'adresse du site s'affiche sur cette même page.
+Pour publier une nouvelle version, envoyer le même contenu sur les deux branches :
+
+```
+git push origin main main:gh-pages
+```
+
+Pages n'est gratuit que pour les dépôts publics : si le dépôt repasse en privé, le site s'arrête.
 
 ## Installer sur le téléphone
 
